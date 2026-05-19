@@ -48,10 +48,8 @@ Stream<Crossword> exploreCrosswordSolutions({
               word: word,
               direction: direction,
             );
-            if (candidate != null) {
-              return candidate;
-            }
-          }
+            return candidate;
+                    }
           if (tryCount > 1000) {
             break;
           }
