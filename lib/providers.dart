@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:math';
+import 'dart:math';                                        // Add this import
 
 import 'package:built_collection/built_collection.dart';
 import 'package:flutter/foundation.dart';
@@ -7,8 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import 'isolates.dart';
 import 'model.dart' as model;
-import 'utils.dart';
 
 part 'providers.g.dart';
 
@@ -22,12 +22,15 @@ Future<BuiltSet<String>> wordList(Ref ref) async {
 
   final re = RegExp(r'^[a-z]+$');
   final words = await rootBundle.loadString('assets/words.txt');
-  
-  return LineSplitter()
+  return const LineSplitter()
       .convert(words)
-      .map((word) => word.toLowerCase().trim())
-      .where((word) => word.length > 2 && re.hasMatch(word))
-      .toBuiltSet();
+      .toBuiltSet()
+      .rebuild(
+        (b) => b
+      ..map((word) => word.toLowerCase().trim())
+      ..where((word) => word.length > 2)
+      ..where((word) => re.hasMatch(word)),
+  );
 }
 
 /// An enumeration for different sizes of [model.Crossword]s.
@@ -59,47 +62,127 @@ class Size extends _$Size {
   }
 }
 
-final _random = Random();
-
 @riverpod
-Stream<model.Crossword> crossword(Ref ref) async* {
+Stream<model.WorkQueue> workQueue(Ref ref) async* {        // Modify this provider
   final size = ref.watch(sizeProvider);
   final wordListAsync = ref.watch(wordListProvider);
-
-  var crossword = model.Crossword.crossword(
+  final emptyCrossword = model.Crossword.crossword(
     width: size.width,
     height: size.height,
   );
+  final emptyWorkQueue = model.WorkQueue.from(
+    crossword: emptyCrossword,
+    candidateWords: BuiltSet<String>(),
+    startLocation: model.Location.at(0, 0),
+  );
+
+  ref.read(startTimeProvider.notifier).start();
+  ref.read(endTimeProvider.notifier).clear();
 
   yield* wordListAsync.when(
-    data: (wordList) async* {
-      while (crossword.characters.length < size.width * size.height * 0.8) {
-        final word = wordList.randomElement();
-        final direction = _random.nextBool()
-            ? model.Direction.across
-            : model.Direction.down;
-        final location = model.Location.at(
-          _random.nextInt(size.width),
-          _random.nextInt(size.height),
-        );
-
-        crossword = crossword.addWord(
-          word: word,
-          direction: direction,
-          location: location,
-        );
-        yield crossword;
-        await Future.delayed(Duration(milliseconds: 100));
-      }
-
-      yield crossword;
-    },
+    data: (wordList) => exploreCrosswordSolutions(
+      crossword: emptyCrossword,
+      wordList: wordList,
+    ),
     error: (error, stackTrace) async* {
       debugPrint('Error loading word list: $error');
-      yield crossword;
+      yield emptyWorkQueue;
     },
     loading: () async* {
-      yield crossword;
+      yield emptyWorkQueue;
     },
+  );
+
+  ref.read(endTimeProvider.notifier).end();
+}                                                          // To here.
+
+@Riverpod(keepAlive: true)                                 // Add from here to end of file
+class StartTime extends _$StartTime {
+  @override
+  DateTime? build() => _start;
+
+  DateTime? _start;
+
+  void start() {
+    _start = DateTime.now();
+    ref.invalidateSelf();
+  }
+}
+
+@Riverpod(keepAlive: true)
+class EndTime extends _$EndTime {
+  @override
+  DateTime? build() => _end;
+
+  DateTime? _end;
+
+  void clear() {
+    _end = null;
+    ref.invalidateSelf();
+  }
+
+  void end() {
+    _end = DateTime.now();
+    ref.invalidateSelf();
+  }
+}
+
+const _estimatedTotalCoverage = 0.54;
+
+@riverpod
+Duration expectedRemainingTime(Ref ref) {
+  final startTime = ref.watch(startTimeProvider);
+  final endTime = ref.watch(endTimeProvider);
+  final workQueueAsync = ref.watch(workQueueProvider);
+
+  return workQueueAsync.when(
+    data: (workQueue) {
+      if (startTime == null || endTime != null || workQueue.isCompleted) {
+        return Duration.zero;
+      }
+      try {
+        final soFar = DateTime.now().difference(startTime);
+        final completedPercentage = min(
+          0.99,
+          (workQueue.crossword.characters.length /
+              (workQueue.crossword.width * workQueue.crossword.height) /
+              _estimatedTotalCoverage),
+        );
+        final expectedTotal = soFar.inSeconds / completedPercentage;
+        final expectedRemaining = expectedTotal - soFar.inSeconds;
+        return Duration(seconds: expectedRemaining.toInt());
+      } catch (e) {
+        return Duration.zero;
+      }
+    },
+    error: (error, stackTrace) => Duration.zero,
+    loading: () => Duration.zero,
+  );
+}
+
+/// A provider that holds whether to display info.
+@Riverpod(keepAlive: true)
+class ShowDisplayInfo extends _$ShowDisplayInfo {
+  var _display = true;
+
+  @override
+  bool build() => _display;
+
+  void toggle() {
+    _display = !_display;
+    ref.invalidateSelf();
+  }
+}
+
+/// A provider that summarise the DisplayInfo from a [model.WorkQueue].
+@riverpod
+class DisplayInfo extends _$DisplayInfo {
+  @override
+  model.DisplayInfo build() => ref
+      .watch(workQueueProvider)
+      .when(
+    data: (workQueue) => model.DisplayInfo.from(workQueue: workQueue),
+    error: (error, stackTrace) => model.DisplayInfo.empty,
+    loading: () => model.DisplayInfo.empty,
   );
 }
