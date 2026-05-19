@@ -63,7 +63,8 @@ class Size extends _$Size {
 }
 
 @riverpod
-Stream<model.WorkQueue> workQueue(Ref ref) async* {        // Modify this provider
+Stream<model.WorkQueue> workQueue(Ref ref) async* {
+  final workers = ref.watch(workerCountProvider);          // Add this line
   final size = ref.watch(sizeProvider);
   final wordListAsync = ref.watch(wordListProvider);
   final emptyCrossword = model.Crossword.crossword(
@@ -83,6 +84,7 @@ Stream<model.WorkQueue> workQueue(Ref ref) async* {        // Modify this provid
     data: (wordList) => exploreCrosswordSolutions(
       crossword: emptyCrossword,
       wordList: wordList,
+      maxWorkerCount: workers.count,                       // Add this line
     ),
     error: (error, stackTrace) async* {
       debugPrint('Error loading word list: $error');
@@ -94,7 +96,7 @@ Stream<model.WorkQueue> workQueue(Ref ref) async* {        // Modify this provid
   );
 
   ref.read(endTimeProvider.notifier).end();
-}                                                          // To here.
+}
 
 @Riverpod(keepAlive: true)                                 // Add from here to end of file
 class StartTime extends _$StartTime {
@@ -185,4 +187,47 @@ class DisplayInfo extends _$DisplayInfo {
     error: (error, stackTrace) => model.DisplayInfo.empty,
     loading: () => model.DisplayInfo.empty,
   );
+}
+
+/// A provider that summarise the DisplayInfo from a [model.WorkQueue].
+@riverpod
+class DisplayInfo extends _$DisplayInfo {
+  @override
+  model.DisplayInfo build() => ref
+      .watch(workQueueProvider)
+      .when(
+    data: (workQueue) => model.DisplayInfo.from(workQueue: workQueue),
+    error: (error, stackTrace) => model.DisplayInfo.empty,
+    loading: () => model.DisplayInfo.empty,
+  );
+}
+
+enum BackgroundWorkers {                                   // Add from here
+  one(1),
+  two(2),
+  four(4),
+  eight(8),
+  sixteen(16),
+  thirtyTwo(32),
+  sixtyFour(64),
+  oneTwentyEight(128);
+
+  const BackgroundWorkers(this.count);
+
+  final int count;
+  String get label => count.toString();
+}
+
+/// A provider that holds the current number of background workers to use.
+@Riverpod(keepAlive: true)
+class WorkerCount extends _$WorkerCount {
+  var _count = BackgroundWorkers.four;
+
+  @override
+  BackgroundWorkers build() => _count;
+
+  void setCount(BackgroundWorkers count) {
+    _count = count;
+    ref.invalidateSelf();
+  }
 }
